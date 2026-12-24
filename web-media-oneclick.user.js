@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SSM 论坛正文图片与视频下载
 // @namespace    local.web-media-oneclick
-// @version      1.0.2
+// @version      1.0.3
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @description  在论坛帖子页分别下载正文图片和视频附件，不绕过站点权限。
@@ -121,18 +121,23 @@
     }
     if (kindFilter === 'image') for (const img of root.querySelectorAll('img')) {
       if (!isPostImage(img)) continue;
-      // Prefer a visibly linked image original when the page actually exposes it.
-      const link = img.closest('a[href]');
-      const linked = link && add(link.getAttribute('href'), '', '', null, 'image');
-      if (linked) continue;
-      let ok = false;
-      const lazy = img.getAttribute('data-src');
-      const choices = img.hasAttribute('data-fileid') && lazy ? [lazy, img.currentSrc, img.getAttribute('src')] :
-        [img.currentSrc, img.getAttribute('src'), lazy, img.getAttribute('data-original')];
-      for (const src of choices) {
-        if (add(src,'','',null,'image')) { ok=true;break; }
+      // Match the browser's displayed image, not its enclosing original/lightbox link.
+      // An explicit site-owned download link is allowed to remain native.
+      const link=img.closest('a[download][href]');
+      const u=link && httpURL(link.getAttribute('href'),base);
+      if (u && u.origin===new URL(base).origin &&
+          add(u.href,'',link.getAttribute('download') || '',link,'image')) continue;
+      const lazy=img.getAttribute('data-src');
+      const loaded=img.complete && img.naturalWidth>0 &&
+        (!lazy || img.naturalWidth>16 || img.naturalHeight>16);
+      const choices=loaded ?
+        [img.currentSrc,img.getAttribute('src'),lazy] :
+        [lazy,img.currentSrc,img.getAttribute('src')];
+      let ok=false;
+      for(const src of choices) {
+        if(add(src,'','',null,'image')) {ok=true;break;}
       }
-      if (!ok) unknown++;
+      if(!ok) unknown++;
     }
     if (kindFilter === 'video') for (const video of root.querySelectorAll('video')) {
       if (!visible(video)) continue;
@@ -175,7 +180,7 @@
     for (const a of root.querySelectorAll('a[href]')) {
       if (!visible(a) || a.closest('video')) continue;
       if (kindFilter === 'image' && (!inPostBody(a) ||
-          (!a.hasAttribute('data-fileid') && ![...a.querySelectorAll('img')].some(isPostImage)))) continue;
+          !a.hasAttribute('data-fileid') || [...a.querySelectorAll('img')].some(isPostImage))) continue;
       const u = httpURL(a.getAttribute('href'),base);
       if (!u) continue;
       // Only use the page's own explicit download action when same-origin.
@@ -347,4 +352,5 @@
     }
   }
 })();
+
 

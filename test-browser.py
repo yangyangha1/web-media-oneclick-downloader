@@ -1,5 +1,6 @@
 """Synthetic browser regression. All requests are intercepted; no forum media is accessed."""
 from pathlib import Path
+import base64
 from playwright.sync_api import sync_playwright, expect
 SRC=Path(__file__).with_name("web-media-oneclick.user.js")
 URL="https://www.ssm.fun/topic/fixture/"
@@ -30,6 +31,9 @@ with sync_playwright() as pw:
     def route(r):
         if r.request.url in (URL,"https://example.test/topic/fixture/"):
             r.fulfill(content_type="text/html",body=HTML)
+        elif r.request.url.endswith("/thumb.jpg"):
+            # A harmless 1x1 PNG: browser has really loaded the displayed image.
+            r.fulfill(content_type="image/png",body=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="))
         else:
             r.fulfill(status=404,content_type="text/plain",body="synthetic")
     page.route("**/*",route)
@@ -53,6 +57,7 @@ with sync_playwright() as pw:
       document.querySelector('#native').addEventListener('click',e=>{e.preventDefault();nativeCalls++});
       document.querySelectorAll('.ipsAttachLink').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();nativeCalls++}));
     }""")
+    page.wait_for_function("document.querySelector(\'img[src=\"/thumb.jpg\"]\').complete && document.querySelector(\'img[src=\"/thumb.jpg\"]\').naturalWidth>0")
     page.add_script_tag(path=str(SRC))
     assert page.evaluate("calls.length + imageRequests.length") == 0
     images=page.get_by_role("button",name="下载图片")
@@ -65,7 +70,7 @@ with sync_playwright() as pw:
     assert page.evaluate("imageRequests.every(r=>r.mode==='cors' && r.credentials==='same-origin')")
     urls=page.evaluate("imageRequests.map(r=>r.url)")
     assert len(urls)==len(set(urls))
-    assert set(urls)=={"https://www.ssm.fun/original.png","https://www.ssm.fun/plain.jpg","https://www.ssm.fun/lazy.webp","https://www.ssm.fun/forum-original.jpg","https://www.ssm.fun/standalone.png"},urls
+    assert set(urls)=={"https://www.ssm.fun/thumb.jpg","https://www.ssm.fun/plain.jpg","https://www.ssm.fun/lazy.webp","https://www.ssm.fun/forum-original.jpg","https://www.ssm.fun/standalone.png"},urls
     b=page.locator("#web-media-oneclick-panel")
     expect(b).to_contain_text("本页正文图片下载")
     expect(b).to_contain_text("已提交 4");expect(b).to_contain_text("失败 1")
@@ -84,3 +89,4 @@ with sync_playwright() as pw:
     expect(page.locator("#web-media-oneclick-panel")).to_have_count(0)
     browser.close()
     print("PASS: forum-only scope, separate buttons, posted-body pictures, exclusions, normal CORS image success/403, unchanged video/native downloads")
+
