@@ -39,7 +39,7 @@ with sync_playwright() as pw:
     assert page.evaluate("calls.length + nativeCalls + fetchCalls") == 0
     assert page.evaluate("menus") == ["下载本页视频","查看视频下载状态"]
     expect(page.get_by_role("button",name="下载图片")).to_have_count(0)
-    videos=page.get_by_role("button",name="下载视频")
+    videos=page.get_by_role("button",name="下载视频 v1.0.5",exact=True)
     expect(videos).to_have_count(1)
     videos.click()
     page.wait_for_function("calls.length === 4 && nativeCalls === 2")
@@ -56,4 +56,5 @@ with sync_playwright() as pw:
     expect(page.locator("#web-media-oneclick-panel")).to_have_count(0)
     browser.close()
     print("PASS: video-only controls, forum-only scope, no image downloads/fetch, direct and native video behavior")
+
 

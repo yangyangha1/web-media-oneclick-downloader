@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         SSM 论坛视频下载
+// @name         SSM 论坛正文图片与视频下载
 // @namespace    local.web-media-oneclick
-// @version      1.0.4
+// @version      1.0.5
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @description  在论坛帖子页下载视频附件，不绕过站点权限。
@@ -170,7 +170,7 @@
     const close=document.createElement('button');close.className='quiet';close.textContent='收起';close.addEventListener('click',()=>box.hidden=true);row.append(close);
     box.append(title,stats,errors,row);
     const actions=document.createElement('div');actions.className='actions';
-    const videos=document.createElement('button');videos.textContent='下载视频';
+    const videos=document.createElement('button');videos.textContent='下载视频 v1.0.5';
     videos.addEventListener('click',run);
     actions.append(videos);
     sh.append(css,box,actions);
@@ -250,6 +250,7 @@
     });
   }
 })();
+
 
 
 
