@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         网页图片与视频一键下载（直链与站内附件）
+// @name         SSM 论坛正文图片与视频下载
 // @namespace    local.web-media-oneclick
-// @version      1.0.0
+// @version      1.0.1
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
-// @description  手动触发，识别当前网页已公开的图片、视频直链和明确下载附件。不绕过限制。
-// @match        https://*/*
-// @match        http://*/*
+// @description  在论坛帖子页分别下载正文图片和视频附件，不绕过站点权限。
+// @match        https://www.ssm.fun/topic/*
+// @match        https://ssm.fun/topic/*
 // @grant        GM_download
 // @grant        GM_info
 // @grant        GM_registerMenuCommand
@@ -17,15 +17,20 @@
 (() => {
   'use strict';
   if (window.top !== window.self) return;
-  const IMAGE = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp', 'ico']);
+  if (!['www.ssm.fun','ssm.fun'].includes(location.hostname) || !location.pathname.startsWith('/topic/')) return;
+  const IMAGE = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
   const VIDEO = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv', 'avi', 'mkv']);
   const MIME = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/avif':'avif','image/bmp':'bmp',
     'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v'};
   const all = new Set([...IMAGE,...VIDEO]);
   const DELAY = 300;
+  const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
   const ownId = 'web-media-oneclick-panel';
   let busy = false;
   let last = null;
+  const batches = new Map();
+  const POST_BODY = '.cPost_contentWrap .ipsType_richText, article .ipsComment_content .ipsType_richText';
+  const POST_DECOR = 'blockquote,.ipsQuote,.ipsQuote_contents,.ipsEmoji,.ipsEmoticon,.ipsUserPhoto,.ipsBadge,.ipsIcon,[data-emoji],[data-role="emoji"],[role="presentation"]';
 
   function httpURL(raw, base) {
     if (!raw || typeof raw !== 'string') return null;
@@ -58,6 +63,18 @@
     const s = getComputedStyle(node);
     return s.display !== 'none' && s.visibility !== 'hidden' && node.getClientRects().length > 0;
   }
+  function inPostBody(node) {
+    return Boolean(node.closest(POST_BODY)) && !node.closest(POST_DECOR);
+  }
+  function isPostImage(img) {
+    if (!inPostBody(img) || !visible(img)) return false;
+    const asset = httpURL(img.getAttribute('data-src') || img.currentSrc || img.getAttribute('src'), location.href);
+    if (asset && /\/(?:emoji|emoticons|badges|ranks|avatars|reactions|sprites)\//i.test(asset.pathname)) return false;
+    // A published attachment remains eligible even before its lazy image loads.
+    if (img.hasAttribute('data-fileid') || img.closest('a[data-fileid]')) return true;
+    const rect = img.getBoundingClientRect();
+    return Math.max(img.naturalWidth,rect.width)>=128 && Math.max(img.naturalHeight,rect.height)>=96;
+  }
   function sanitized(name) {
     return String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '_')
       .replace(/\s+/g, ' ').trim().replace(/^[. ]+|[. ]+$/g, '');
@@ -84,7 +101,7 @@
     }
     return (String(code) + (details ? ': ' + details : '')).replace(/https?:\/\/[^\s"'<>]+/gi,'[地址已隐藏]').slice(0,400);
   }
-  function collect(root = document, base = location.href) {
+  function collect(kindFilter, root = document, base = location.href) {
     const candidates = new Map();
     const skipped = [];
     let unknown = 0;
@@ -93,7 +110,8 @@
       if (!u) return false;
       const ext = getExt(u, type, hint);
       const kind = IMAGE.has(ext) ? 'image' : VIDEO.has(ext) ? 'video' : '';
-      if (!kind || (forcedKind && kind !== forcedKind)) return false;
+      if (!kind || kind !== kindFilter || (forcedKind && kind !== forcedKind)) return false;
+      if (kind === 'image' && !['www.ssm.fun','ssm.fun','cdn.ssm.fun'].includes(u.hostname)) return false;
       // Do not modify signed query strings, add credentials or derive hidden URLs.
       const key = httpURL(dedupeKey, base)?.href || u.href;
       const current = candidates.get(key);
@@ -101,8 +119,8 @@
       candidates.set(key, {url:u.href, ext, kind, native, hint:hint || basename(u)});
       return true;
     }
-    for (const img of root.querySelectorAll('img')) {
-      if (!visible(img)) continue;
+    if (kindFilter === 'image') for (const img of root.querySelectorAll('img')) {
+      if (!isPostImage(img)) continue;
       // Prefer a visibly linked image original when the page actually exposes it.
       const link = img.closest('a[href]');
       const linked = link && add(link.getAttribute('href'), '', '', null, 'image');
@@ -116,7 +134,7 @@
       }
       if (!ok) unknown++;
     }
-    for (const video of root.querySelectorAll('video')) {
+    if (kindFilter === 'video') for (const video of root.querySelectorAll('video')) {
       if (!visible(video)) continue;
       // Refuse to extract indirect, encrypted or segmented media.
       if (video.mediaKeys || video.getAttribute('src')?.startsWith('blob:') || video.currentSrc?.startsWith('blob:')) {
@@ -154,6 +172,8 @@
     }
     for (const a of root.querySelectorAll('a[href]')) {
       if (!visible(a) || a.closest('video')) continue;
+      if (kindFilter === 'image' && (!inPostBody(a) ||
+          (!a.hasAttribute('data-fileid') && ![...a.querySelectorAll('img')].some(isPostImage)))) continue;
       const u = httpURL(a.getAttribute('href'),base);
       if (!u) continue;
       // Only use the page's own explicit download action when same-origin.
@@ -174,6 +194,7 @@
       :host{all:initial;position:fixed;right:14px;bottom:14px;z-index:2147483646;font:14px/1.5 system-ui,sans-serif;color:#122333}
       button{background:#176bd2;color:white;border:0;border-radius:9px;padding:9px 13px;cursor:pointer;font:inherit;box-shadow:0 3px 13px #0004}
       button:disabled{opacity:.65;cursor:wait}
+      .actions{display:flex;gap:8px;justify-content:flex-end}
       .box{margin-bottom:8px;width:min(350px,82vw);max-height:52vh;overflow:auto;background:#fff;border:1px solid #d6e1ec;border-radius:10px;padding:12px;box-shadow:0 4px 20px #0004}
       .box[hidden]{display:none} .title{font-weight:650}.stats{margin-top:5px}.errors{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#922}
       .row{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}.quiet{background:#4f6479;font-size:12px;padding:4px 8px}
@@ -185,44 +206,101 @@
     const row=document.createElement('div');row.className='row';
     const close=document.createElement('button');close.className='quiet';close.textContent='收起';close.addEventListener('click',()=>box.hidden=true);row.append(close);
     box.append(title,stats,errors,row);
-    const btn=document.createElement('button');btn.textContent='下载本页媒体';
-    btn.addEventListener('click',run);
-    sh.append(css,box,btn);
+    const actions=document.createElement('div');actions.className='actions';
+    const images=document.createElement('button');images.textContent='下载图片';
+    const videos=document.createElement('button');videos.textContent='下载视频';
+    images.addEventListener('click',()=>run('image'));
+    videos.addEventListener('click',()=>run('video'));
+    actions.append(images,videos);
+    sh.append(css,box,actions);
     document.documentElement.append(root);
-    return {root,box,stats,errors,btn};
+    return {root,box,title,stats,errors,buttons:[images,videos]};
   }
   function redraw(state) {
     if (!ui || state!==last) return;
+    ui.title.textContent=state.kind==='image'?'本页正文图片下载':'本页视频下载';
     const done=state.rows.filter(r=>r.status==='complete').length;
     const submitted=state.rows.filter(r=>r.status==='submitted').length;
     const native=state.rows.filter(r=>r.status==='native').length;
     const failed=state.rows.filter(r=>r.status==='error').length;
     const queued=state.rows.filter(r=>r.status==='queued').length;
-    ui.stats.textContent='共 '+state.rows.length+' 项｜已完成 '+done+'｜已提交 '+submitted+'｜站内触发 '+native+'｜失败 '+failed+'｜待提交 '+queued;
+    const fetching=state.rows.filter(r=>r.status==='fetching').length;
+    ui.stats.textContent='共 '+state.rows.length+' 项｜已完成 '+done+'｜已提交 '+submitted+'｜站内触发 '+native+'｜失败 '+failed+'｜待提交 '+queued+'｜读取中 '+fetching;
     const errors=state.rows.filter(r=>r.status==='error').map(r=>r.name+': '+r.error);
     if (state.unknown) errors.push(state.unknown+' 张图片未能确认直接文件类型。');
     if (state.skipped.length) errors.push(...state.skipped);
     ui.errors.textContent=errors.join('\n');
   }
-  async function run() {
+  // Images use standard page-context fetch, with ordinary browser CORS and
+  // server permission checks. No custom Referer, credentials across origins,
+  // privileged fetch, or retry after a server rejection. Videos never use it.
+  async function savePostImage(item) {
+    const controller = new AbortController();
+    const timer = setTimeout(()=>controller.abort(),30000);
+    try {
+      const response = await fetch(item.url, {
+        mode:'cors', credentials:'same-origin', signal:controller.signal
+      });
+      if (!response.ok) throw new Error('HTTP '+response.status+'：站点拒绝或未提供图片');
+      const ct=(response.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase();
+      const ext=MIME[ct];
+      if (!ext || !IMAGE.has(ext)) throw new Error('响应不是受支持的图片类型');
+      const length=Number(response.headers.get('Content-Length')||0);
+      if (length>MAX_IMAGE_BYTES) throw new Error('图片超过 32 MB，未缓存');
+      if (!response.body) throw new Error('浏览器没有提供可读取的图片响应');
+      const reader=response.body.getReader();
+      const chunks=[];let bytes=0;
+      try {
+        for (;;) {
+          const {done,value}=await reader.read();
+          if (done) break;
+          bytes+=value.byteLength;
+          if (bytes>MAX_IMAGE_BYTES) {
+            await reader.cancel();
+            throw new Error('图片超过 32 MB，已停止读取');
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!bytes) throw new Error('图片响应为空');
+      const blob=new Blob(chunks,{type:ct});
+      const blobURL=URL.createObjectURL(blob);
+      const a=document.createElement('a');
+      a.href=blobURL;
+      a.download=item.name.replace(/\.[a-z0-9]+$/i,'.'+ext);
+      document.body.append(a);
+      try {a.click();} finally {a.remove();setTimeout(()=>URL.revokeObjectURL(blobURL),30000);}
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function run(kind) {
     if (busy) return;
     if (!ui) return;
     ui.box.hidden=false;
-    const {items,skipped,unknown}=collect();
+    ui.title.textContent=kind==='image'?'本页正文图片下载':'本页视频下载';
+    const {items,skipped,unknown}=collect(kind);
     if (!items.length) {
+      last=null;batches.delete(kind);
       ui.stats.textContent='没有可识别的直接媒体文件。';
       ui.errors.textContent=[...skipped, unknown ? unknown+' 张图片未能确认文件类型。':''].filter(Boolean).join('\n');
       return;
     }
     if (items.length>100 && !window.confirm('本页共有 '+items.length+' 项直接媒体，确认提交全部下载？')) return;
-    const state={rows:items.map((item,i)=>({...item,name:makeName(new URL(item.url),item.ext,item.hint,i+1),status:'queued'})),skipped,unknown};
-    last=state;busy=true;ui.btn.disabled=true;redraw(state);
+    const state={kind,rows:items.map((item,i)=>({...item,name:makeName(new URL(item.url),item.ext,item.hint,i+1),status:'queued'})),skipped,unknown};
+    last=state;batches.set(kind,state);busy=true;ui.buttons.forEach(b=>b.disabled=true);redraw(state);
     // Browser manages the transfer. Submission is not a completion receipt.
     try {
       for (let i=0;i<state.rows.length;i++) {
         const item=state.rows[i];
         if (item.native) {
           try { item.native.click();item.status='native'; }
+          catch(e) {item.status='error';item.error=errorText(e);}
+        } else if (state.kind==='image') {
+          item.status='fetching';redraw(state);
+          try { await savePostImage(item); item.status='submitted'; }
           catch(e) {item.status='error';item.error=errorText(e);}
         } else if (typeof GM_download!=='function' || typeof GM_info==='undefined' || GM_info?.downloadMode!=='browser') {
           item.status='error';item.error='请在油猴设置启用浏览器 API 下载模式。';
@@ -240,11 +318,18 @@
         redraw(state);
         if (i<state.rows.length-1) await new Promise(resolve=>setTimeout(resolve,DELAY));
       }
-    } finally {busy=false;ui.btn.disabled=false;}
+    } finally {busy=false;ui.buttons.forEach(b=>b.disabled=false);}
   }
   const ui=buildPanel();
   if (ui && typeof GM_registerMenuCommand==='function') {
-    GM_registerMenuCommand('一键下载本页图片和视频',run);
-    GM_registerMenuCommand('查看上次下载状态',()=>{ui.box.hidden=false;if(last)redraw(last);});
+    GM_registerMenuCommand('下载本页正文图片',()=>run('image'));
+    GM_registerMenuCommand('下载本页视频',()=>run('video'));
+    for (const [kind,label] of [['image','图片'],['video','视频']]) {
+      GM_registerMenuCommand('查看'+label+'下载状态',()=>{
+        ui.box.hidden=false;
+        if (batches.has(kind)) {last=batches.get(kind);redraw(last);}
+        else {last=null;ui.title.textContent=label+'下载状态';ui.stats.textContent='尚未提交';ui.errors.textContent='';}
+      });
+    }
   }
 })();
