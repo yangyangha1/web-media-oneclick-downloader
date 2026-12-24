@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SSM 论坛正文图片与视频下载
 // @namespace    local.web-media-oneclick
-// @version      1.0.1
+// @version      1.0.2
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/web-media-oneclick-downloader/main/web-media-oneclick.user.js
 // @description  在论坛帖子页分别下载正文图片和视频附件，不绕过站点权限。
@@ -113,7 +113,7 @@
       if (!kind || kind !== kindFilter || (forcedKind && kind !== forcedKind)) return false;
       if (kind === 'image' && !['www.ssm.fun','ssm.fun','cdn.ssm.fun'].includes(u.hostname)) return false;
       // Do not modify signed query strings, add credentials or derive hidden URLs.
-      const key = httpURL(dedupeKey, base)?.href || u.href;
+      const key = native ? u.href : (httpURL(dedupeKey, base)?.href || u.href);
       const current = candidates.get(key);
       if (current && (!native || current.native)) return true;
       candidates.set(key, {url:u.href, ext, kind, native, hint:hint || basename(u)});
@@ -146,7 +146,9 @@
       // Invision Community declares lazy, browser-playable sources in the
       // public player markup. Do not inspect private APIs or derive URLs.
       for (const source of video.querySelectorAll('source[src], source[data-video-src]')) {
-        sources.push({src:source.getAttribute('src') || source.getAttribute('data-video-src'),type:source.getAttribute('type')});
+        for (const raw of [source.getAttribute('src'), source.getAttribute('data-video-src')]) {
+          if (raw) sources.push({src:raw,type:source.getAttribute('type')});
+        }
       }
       const playback = sources.find(s => {
         const u = httpURL(s.src,base);
@@ -227,6 +229,9 @@
     const fetching=state.rows.filter(r=>r.status==='fetching').length;
     ui.stats.textContent='共 '+state.rows.length+' 项｜已完成 '+done+'｜已提交 '+submitted+'｜站内触发 '+native+'｜失败 '+failed+'｜待提交 '+queued+'｜读取中 '+fetching;
     const errors=state.rows.filter(r=>r.status==='error').map(r=>r.name+': '+r.error);
+    if (state.kind==='video') {
+      for (const r of state.rows.filter(r=>r.status==='native')) errors.push(r.name+': 已交给站内下载入口（请以浏览器记录为准）');
+    }
     if (state.unknown) errors.push(state.unknown+' 张图片未能确认直接文件类型。');
     if (state.skipped.length) errors.push(...state.skipped);
     ui.errors.textContent=errors.join('\n');
@@ -296,7 +301,16 @@
       for (let i=0;i<state.rows.length;i++) {
         const item=state.rows[i];
         if (item.native) {
-          try { item.native.click();item.status='native'; }
+          try {
+            const link=item.native;
+            // This is the site's own explicitly identified same-origin file link.
+            // Use ordinary HTML download semantics to avoid competing navigations;
+            // keep the original href, login, click handlers, and browser controls.
+            const markDownload=state.kind==='video' && !link.hasAttribute('download');
+            if(markDownload) link.setAttribute('download','');
+            try { link.click();item.status='native'; }
+            finally { if(markDownload) link.removeAttribute('download'); }
+          }
           catch(e) {item.status='error';item.error=errorText(e);}
         } else if (state.kind==='image') {
           item.status='fetching';redraw(state);
@@ -333,3 +347,4 @@
     }
   }
 })();
+
